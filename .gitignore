@@ -1,0 +1,25 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+.pytest_cache/
+.venv/
+venv/
+
+# Local secrets and notes
+.env
+.env.*
+personal_notes.md
+
+# Generated strategy outputs
+outputs/
+strategy_*.csv
+strategy_*.png
+tuning_results.csv
+walk_forward_results.csv
+fold_parameter_final_test_results.csv
+live_orders.csv
+live_rankings.csv
+
+# Local account state
+live_trading/*.csv
+selected_parameters.csv
