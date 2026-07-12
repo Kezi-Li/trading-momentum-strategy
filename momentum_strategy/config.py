@@ -12,19 +12,20 @@ DEFAULT_TICKERS = [
 
 DEFAULT_PARAMETER_GRID = {
     "MAX_HOLDINGS": [5],
-    "STOP_LOSS_PCT": [0.06, 0.08, 0.10],
-    "TRAILING_STOP_PCT": [0.08, 0.10, 0.15],
+    "STOP_LOSS_PCT": [0.06],
+    "TRAILING_STOP_PCT": [0.08],
     "USE_ATR_STOPS": [True],
     "STOP_ATR_MULTIPLIER": [2.0, 2.5, 3.0],
-    "TRAILING_ATR_MULTIPLIER": [3.0, 3.5, 4.0],
-    "MAX_STOP_LOSS_PCT": [0.08, 0.10, 0.12],
+    "TRAILING_ATR_MULTIPLIER": [2, 2.5, 3.0, 3.5, 4.0],
+    "MAX_STOP_LOSS_PCT": [0.06, 0.08, 0.10, 0.12],
+    "MAX_TRAILING_STOP_PCT": [0.08, 0.1, 0.12, 0.15, 0.18, 0.2],
     "STOP_MODE": ["ATR_CAPPED"],
-    "COOLDOWN_DAYS": [0, 2],
-    "AUTO_FILL_COOLDOWN_SLOTS": [False, True],
-    "MIN_HOLD_DAYS": [0, 3],
+    "COOLDOWN_DAYS": [0, 1, 2, 3],
+    "AUTO_FILL_COOLDOWN_SLOTS": [True, False],
+    "MIN_HOLD_DAYS": [0, 1, 2, 3],
     "FAILED_FILTER_CONFIRM_DAYS": [1, 2],
     "LET_WINNERS_RUN_ABOVE_MA20": [False, True],
-    "MIN_AVG_DOLLAR_VOLUME": [20_000_000, 50_000_000, 100_000_000],
+    "MIN_AVG_DOLLAR_VOLUME": [50_000_000],
 }
 
 DEFAULT_FACTOR_WEIGHT_GRID = [
@@ -42,34 +43,34 @@ DEFAULT_FACTOR_WEIGHT_GRID = [
         "VOLATILITY_WEIGHT": 0.05,
         "RS_WEIGHT": 0.10,
     },
+    # {
+    #     "MOMENTUM_WEIGHT": 0.25,
+    #     "TREND_WEIGHT": 0.40,
+    #     "VOLUME_WEIGHT": 0.15,
+    #     "VOLATILITY_WEIGHT": 0.10,
+    #     "RS_WEIGHT": 0.10,
+    # },
     {
-        "MOMENTUM_WEIGHT": 0.25,
-        "TREND_WEIGHT": 0.40,
-        "VOLUME_WEIGHT": 0.15,
-        "VOLATILITY_WEIGHT": 0.10,
-        "RS_WEIGHT": 0.10,
+         "MOMENTUM_WEIGHT": 0.30,
+         "TREND_WEIGHT": 0.20,
+         "VOLUME_WEIGHT": 0.30,
+         "VOLATILITY_WEIGHT": 0.10,
+         "RS_WEIGHT": 0.10,
     },
-    {
-        "MOMENTUM_WEIGHT": 0.30,
-        "TREND_WEIGHT": 0.20,
-        "VOLUME_WEIGHT": 0.30,
-        "VOLATILITY_WEIGHT": 0.10,
-        "RS_WEIGHT": 0.10,
+     {
+         "MOMENTUM_WEIGHT": 0.30,
+         "TREND_WEIGHT": 0.20,
+         "VOLUME_WEIGHT": 0.15,
+         "VOLATILITY_WEIGHT": 0.10,
+         "RS_WEIGHT": 0.25,
     },
-    {
-        "MOMENTUM_WEIGHT": 0.30,
-        "TREND_WEIGHT": 0.20,
-        "VOLUME_WEIGHT": 0.15,
-        "VOLATILITY_WEIGHT": 0.10,
-        "RS_WEIGHT": 0.25,
-    },
-    {
-        "MOMENTUM_WEIGHT": 0.25,
-        "TREND_WEIGHT": 0.25,
-        "VOLUME_WEIGHT": 0.15,
-        "VOLATILITY_WEIGHT": 0.25,
-        "RS_WEIGHT": 0.10,
-    },
+    # {
+    #     "MOMENTUM_WEIGHT": 0.25,
+    #     "TREND_WEIGHT": 0.25,
+    #     "VOLUME_WEIGHT": 0.15,
+    #     "VOLATILITY_WEIGHT": 0.25,
+    #     "RS_WEIGHT": 0.10,
+    # },
 ]
 
 VALID_STOP_MODES = {"ATR_ONLY", "ATR_CAPPED", "WIDER", "TIGHTER"}
@@ -89,6 +90,7 @@ PARAMETER_NAMES = [
     "STOP_ATR_MULTIPLIER",
     "TRAILING_ATR_MULTIPLIER",
     "MAX_STOP_LOSS_PCT",
+    "MAX_TRAILING_STOP_PCT",
     "STOP_MODE",
     "COOLDOWN_DAYS",
     "AUTO_FILL_COOLDOWN_SLOTS",
@@ -201,6 +203,7 @@ class StrategyConfig:
     STOP_ATR_MULTIPLIER: float = 2.5
     TRAILING_ATR_MULTIPLIER: float = 3.0
     MAX_STOP_LOSS_PCT: float = 0.12
+    MAX_TRAILING_STOP_PCT: float = 0.15
     STOP_MODE: str = "ATR_CAPPED"
     COOLDOWN_DAYS: int = 0
     AUTO_FILL_COOLDOWN_SLOTS: bool = False

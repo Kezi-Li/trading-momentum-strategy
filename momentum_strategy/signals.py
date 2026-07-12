@@ -124,7 +124,11 @@ def calculate_atr_stop_prices(config, position, row=None):
 
     if config.STOP_MODE.upper() == "ATR_CAPPED":
         max_stop_loss_price = position["entry_price"] * (1 - config.MAX_STOP_LOSS_PCT)
+        max_trailing_stop_price = position["highest_close"] * (
+            1 - config.MAX_TRAILING_STOP_PCT
+        )
         stop_loss_price = max(stop_loss_price, max_stop_loss_price)
+        trailing_stop_price = max(trailing_stop_price, max_trailing_stop_price)
 
     return {
         "Stop Loss": stop_loss_price,

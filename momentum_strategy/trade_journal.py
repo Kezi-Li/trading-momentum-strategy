@@ -21,6 +21,15 @@ HOLDING_COLUMNS = [
     "LastExitChecked",
 ]
 
+HOLDING_TEXT_COLUMNS = [
+    "Ticker",
+    "EntryDate",
+    "LastUpdated",
+    "LastExitRawReason",
+    "LastExitBlockedReason",
+    "LastExitChecked",
+]
+
 ACCOUNT_STATE_COLUMNS = [
     "Cash",
     "TotalDeposits",
@@ -92,6 +101,9 @@ def load_holdings(live_config):
     holdings = holdings[HOLDING_COLUMNS].copy()
     holdings = holdings.dropna(subset=["Ticker"])
     holdings["Ticker"] = holdings["Ticker"].map(normalize_ticker)
+
+    for column in HOLDING_TEXT_COLUMNS:
+        holdings[column] = holdings[column].astype("object")
 
     for column in [
         "Shares",

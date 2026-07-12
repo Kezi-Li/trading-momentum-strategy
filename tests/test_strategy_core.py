@@ -30,6 +30,10 @@ from momentum_strategy.tuning import (
     iter_tuning_candidates,
     test_fold_parameters_on_final_period,
 )
+from momentum_strategy.universe import (
+    extract_constituent_tickers,
+    nasdaq100_tickers_from_api_payload,
+)
 from record_live_trade import build_stop_order_summary, infer_entry_atr
 from strategy_settings import CONFIG
 from tune_live_parameters import get_live_data_end_date, get_live_tuning_window
@@ -54,6 +58,48 @@ class StrategyCoreTests(unittest.TestCase):
     def test_shared_settings_config_is_importable(self):
         self.assertEqual(CONFIG.MARKET_TICKER, "QQQ")
         self.assertGreater(CONFIG.INITIAL_CAPITAL, 0)
+
+    def test_nasdaq100_api_payload_extracts_symbols(self):
+        payload = {
+            "data": {
+                "data": {
+                    "rows": [
+                        {"symbol": "AAPL"},
+                        {"symbol": "BRK.B"},
+                        {"symbol": ""},
+                    ]
+                }
+            }
+        }
+
+        tickers = nasdaq100_tickers_from_api_payload(payload, min_count=2)
+
+        self.assertEqual(tickers, ["AAPL", "BRK.B"])
+
+    def test_constituent_table_promotes_symbol_header_row(self):
+        table = pd.DataFrame(
+            [
+                ["Symbol", "Company Name"],
+                ["AAPL", "APPLE INC."],
+                ["MSFT", "MICROSOFT CORP."],
+            ]
+        )
+
+        tickers = extract_constituent_tickers([table], "test", min_count=2)
+
+        self.assertEqual(tickers, ["AAPL", "MSFT"])
+
+    def test_constituent_table_extracts_wikipedia_ticker_column(self):
+        table = pd.DataFrame(
+            {
+                "Ticker": ["GOOGL", "GOOG"],
+                "Company": ["Alphabet Class A", "Alphabet Class C"],
+            }
+        )
+
+        tickers = extract_constituent_tickers([table], "test", min_count=2)
+
+        self.assertEqual(tickers, ["GOOGL", "GOOG"])
 
     def test_live_tuning_window_defaults_to_recent_training_years(self):
         config = make_default_config()
@@ -130,11 +176,17 @@ class StrategyCoreTests(unittest.TestCase):
     def test_exit_control_parameters_are_tunable(self):
         config = make_default_config()
 
-        self.assertEqual(config.PARAMETER_GRID["MIN_HOLD_DAYS"], [0, 3])
-        self.assertEqual(config.PARAMETER_GRID["FAILED_FILTER_CONFIRM_DAYS"], [1, 2])
-        self.assertEqual(
+        self.assertIn("MIN_HOLD_DAYS", config.PARAMETER_GRID)
+        self.assertIn(config.MIN_HOLD_DAYS, config.PARAMETER_GRID["MIN_HOLD_DAYS"])
+        self.assertIn("FAILED_FILTER_CONFIRM_DAYS", config.PARAMETER_GRID)
+        self.assertIn(
+            config.FAILED_FILTER_CONFIRM_DAYS,
+            config.PARAMETER_GRID["FAILED_FILTER_CONFIRM_DAYS"],
+        )
+        self.assertIn("LET_WINNERS_RUN_ABOVE_MA20", config.PARAMETER_GRID)
+        self.assertIn(
+            config.LET_WINNERS_RUN_ABOVE_MA20,
             config.PARAMETER_GRID["LET_WINNERS_RUN_ABOVE_MA20"],
-            [False, True],
         )
         self.assertEqual(config.MIN_HOLD_DAYS, 0)
         self.assertEqual(config.FAILED_FILTER_CONFIRM_DAYS, 1)
@@ -142,6 +194,13 @@ class StrategyCoreTests(unittest.TestCase):
         self.assertIn("MIN_HOLD_DAYS", config.current_parameters())
         self.assertIn("FAILED_FILTER_CONFIRM_DAYS", config.current_parameters())
         self.assertIn("LET_WINNERS_RUN_ABOVE_MA20", config.current_parameters())
+        self.assertIn("MAX_TRAILING_STOP_PCT", config.PARAMETER_GRID)
+        self.assertIn(
+            config.MAX_TRAILING_STOP_PCT,
+            config.PARAMETER_GRID["MAX_TRAILING_STOP_PCT"],
+        )
+        self.assertEqual(config.MAX_TRAILING_STOP_PCT, 0.15)
+        self.assertIn("MAX_TRAILING_STOP_PCT", config.current_parameters())
 
     def test_disabled_atr_stops_collapse_atr_tuning_dimensions(self):
         config = make_default_config()
@@ -154,6 +213,7 @@ class StrategyCoreTests(unittest.TestCase):
             "STOP_ATR_MULTIPLIER": [2.5, 3.0],
             "TRAILING_ATR_MULTIPLIER": [3.0, 3.5],
             "MAX_STOP_LOSS_PCT": [0.12, 0.15],
+            "MAX_TRAILING_STOP_PCT": [0.12, 0.15],
             "STOP_MODE": ["ATR_CAPPED"],
             "COOLDOWN_DAYS": [0],
             "AUTO_FILL_COOLDOWN_SLOTS": [False],
@@ -167,6 +227,7 @@ class StrategyCoreTests(unittest.TestCase):
         self.assertEqual(effective_grid["STOP_ATR_MULTIPLIER"], [2.5])
         self.assertEqual(effective_grid["TRAILING_ATR_MULTIPLIER"], [3.0])
         self.assertEqual(effective_grid["MAX_STOP_LOSS_PCT"], [0.12])
+        self.assertEqual(effective_grid["MAX_TRAILING_STOP_PCT"], [0.15])
         self.assertEqual(effective_grid["STOP_MODE"], ["ATR_CAPPED"])
         self.assertEqual(len(list(iter_tuning_candidates(config))), 4)
 
@@ -181,6 +242,7 @@ class StrategyCoreTests(unittest.TestCase):
             "STOP_ATR_MULTIPLIER": [2.5],
             "TRAILING_ATR_MULTIPLIER": [3.0],
             "MAX_STOP_LOSS_PCT": [0.12],
+            "MAX_TRAILING_STOP_PCT": [0.12, 0.15],
             "STOP_MODE": ["ATR_CAPPED"],
             "COOLDOWN_DAYS": [0],
             "AUTO_FILL_COOLDOWN_SLOTS": [False],
@@ -192,7 +254,8 @@ class StrategyCoreTests(unittest.TestCase):
 
         self.assertEqual(effective_grid["STOP_LOSS_PCT"], [0.06])
         self.assertEqual(effective_grid["TRAILING_STOP_PCT"], [0.15])
-        self.assertEqual(len(list(iter_tuning_candidates(config))), 1)
+        self.assertEqual(effective_grid["MAX_TRAILING_STOP_PCT"], [0.12, 0.15])
+        self.assertEqual(len(list(iter_tuning_candidates(config))), 2)
 
     def test_mixed_atr_modes_collapse_percent_stops_only_when_ignored(self):
         config = make_default_config()
@@ -205,6 +268,7 @@ class StrategyCoreTests(unittest.TestCase):
             "STOP_ATR_MULTIPLIER": [2.5],
             "TRAILING_ATR_MULTIPLIER": [3.0],
             "MAX_STOP_LOSS_PCT": [0.12, 0.15],
+            "MAX_TRAILING_STOP_PCT": [0.12, 0.15],
             "STOP_MODE": ["ATR_CAPPED", "WIDER"],
             "COOLDOWN_DAYS": [0],
             "AUTO_FILL_COOLDOWN_SLOTS": [False],
@@ -220,9 +284,9 @@ class StrategyCoreTests(unittest.TestCase):
             params for params in strategy_params if params["STOP_MODE"] == "WIDER"
         ]
 
-        self.assertEqual(len(atr_capped_params), 2)
+        self.assertEqual(len(atr_capped_params), 4)
         self.assertEqual(len(wider_params), 4)
-        self.assertEqual(len(list(iter_tuning_candidates(config))), 6)
+        self.assertEqual(len(list(iter_tuning_candidates(config))), 8)
 
     def test_failed_filter_confirmation_delays_exit_until_streak_is_met(self):
         config = make_default_config()
@@ -433,6 +497,7 @@ class StrategyCoreTests(unittest.TestCase):
         config.STOP_ATR_MULTIPLIER = 3.0
         config.TRAILING_ATR_MULTIPLIER = 2.0
         config.MAX_STOP_LOSS_PCT = 0.10
+        config.MAX_TRAILING_STOP_PCT = 0.20
         position = {
             "entry_price": 100.0,
             "entry_atr": 8.0,
@@ -444,6 +509,23 @@ class StrategyCoreTests(unittest.TestCase):
 
         self.assertAlmostEqual(stop_prices["Stop Loss"], 90.0)
         self.assertAlmostEqual(stop_prices["Trailing Stop"], 110.0)
+
+    def test_atr_capped_stop_prices_cap_trailing_stop_distance(self):
+        config = make_default_config()
+        config.USE_ATR_STOPS = True
+        config.STOP_MODE = "ATR_CAPPED"
+        config.TRAILING_ATR_MULTIPLIER = 4.0
+        config.MAX_TRAILING_STOP_PCT = 0.12
+        position = {
+            "entry_price": 100.0,
+            "entry_atr": 4.0,
+            "highest_close": 150.0,
+        }
+        row = pd.Series({"ATR14": 10.0})
+
+        stop_prices = calculate_stop_prices(config, position, row)
+
+        self.assertAlmostEqual(stop_prices["Trailing Stop"], 132.0)
 
     def test_wider_and_tighter_stop_modes_for_long_positions(self):
         config = make_default_config()
@@ -817,6 +899,52 @@ class StrategyCoreTests(unittest.TestCase):
             self.assertAlmostEqual(holdings.iloc[0]["Shares"], 3.0)
             self.assertAlmostEqual(holdings.iloc[0]["EntryATR"], 2.5)
 
+    def test_trade_journal_can_add_to_holding_with_blank_exit_reason_columns(self):
+        with TemporaryDirectory() as tmpdir:
+            live_dir = Path(tmpdir)
+            live_config = LiveConfig(
+                HOLDINGS_FILE=live_dir / "current_holdings.csv",
+                ACCOUNT_STATE_FILE=live_dir / "account_state.csv",
+                TRADE_LEDGER_FILE=live_dir / "trade_ledger.csv",
+                ACCOUNT_SUMMARY_FILE=live_dir / "account_summary.csv",
+            )
+            pd.DataFrame(
+                [
+                    {
+                        "Ticker": "WDC",
+                        "Shares": 3.0,
+                        "EntryPrice": 647.37,
+                        "EntryATR": 56.378564,
+                        "EntryDate": "2026-06-29",
+                        "HighestClose": 647.37,
+                        "LastPrice": 647.37,
+                        "LastUpdated": "2026-06-29",
+                        "FailedFilterDays": 0,
+                        "LastExitRawReason": "",
+                        "LastExitBlockedReason": "",
+                        "LastExitChecked": "",
+                    }
+                ]
+            ).to_csv(live_config.HOLDINGS_FILE, index=False)
+
+            record_trade(
+                live_config,
+                "BUY",
+                "WDC",
+                1,
+                650,
+                date="2026-06-30",
+                entry_atr=57,
+            )
+            holdings = load_holdings(live_config)
+
+        self.assertEqual(len(holdings), 1)
+        self.assertAlmostEqual(holdings.iloc[0]["Shares"], 4.0)
+        self.assertAlmostEqual(
+            holdings.iloc[0]["EntryATR"],
+            (3 * 56.378564 + 57) / 4,
+        )
+
     def test_entry_atr_is_inferred_from_live_rankings(self):
         with TemporaryDirectory() as tmpdir:
             live_dir = Path(tmpdir)
@@ -885,7 +1013,10 @@ class StrategyCoreTests(unittest.TestCase):
             self.assertAlmostEqual(stop_orders.iloc[0]["CurrentATR"], 8.0)
             self.assertAlmostEqual(
                 stop_orders.iloc[0]["TrailingStopPrice"],
-                120.0 - CONFIG.TRAILING_ATR_MULTIPLIER * 8.0,
+                max(
+                    120.0 - CONFIG.TRAILING_ATR_MULTIPLIER * 8.0,
+                    120.0 * (1 - CONFIG.MAX_TRAILING_STOP_PCT),
+                ),
             )
 
     def test_ibkr_order_loader_sorts_sells_before_buys(self):

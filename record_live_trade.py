@@ -99,6 +99,7 @@ def build_stop_order_summary(holdings_summary, live_config=None):
     stop_orders["StopATRMultiplier"] = CONFIG.STOP_ATR_MULTIPLIER
     stop_orders["TrailingATRMultiplier"] = CONFIG.TRAILING_ATR_MULTIPLIER
     stop_orders["MaxStopLossPct"] = CONFIG.MAX_STOP_LOSS_PCT
+    stop_orders["MaxTrailingStopPct"] = CONFIG.MAX_TRAILING_STOP_PCT
     stop_orders["StopMode"] = CONFIG.STOP_MODE
 
     for idx, row in stop_orders.iterrows():
@@ -136,6 +137,7 @@ def print_stop_parameter_summary():
     print(f"Stop ATR Multiplier: {CONFIG.STOP_ATR_MULTIPLIER:g}")
     print(f"Trailing ATR Multiplier: {CONFIG.TRAILING_ATR_MULTIPLIER:g}")
     print(f"Max Stop Loss: {CONFIG.MAX_STOP_LOSS_PCT:.2%}")
+    print(f"Max Trailing Stop: {CONFIG.MAX_TRAILING_STOP_PCT:.2%}")
     print(f"Fallback Stop Loss: {CONFIG.STOP_LOSS_PCT:.2%}")
     print(f"Fallback Trailing Stop: {CONFIG.TRAILING_STOP_PCT:.2%}")
     print("Current ATR Source: outputs/live_rankings.csv, fallback to EntryATR")

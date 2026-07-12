@@ -14,6 +14,7 @@ ATR_STOP_PARAMETER_NAMES = [
     "STOP_ATR_MULTIPLIER",
     "TRAILING_ATR_MULTIPLIER",
     "MAX_STOP_LOSS_PCT",
+    "MAX_TRAILING_STOP_PCT",
     "STOP_MODE",
 ]
 
@@ -22,8 +23,9 @@ PERCENT_STOP_PARAMETER_NAMES = [
     "TRAILING_STOP_PCT",
 ]
 
-MAX_STOP_LOSS_PARAMETER_NAMES = [
+ATR_CAP_PARAMETER_NAMES = [
     "MAX_STOP_LOSS_PCT",
+    "MAX_TRAILING_STOP_PCT",
 ]
 
 ATR_PERCENT_INDEPENDENT_STOP_MODES = {"ATR_ONLY", "ATR_CAPPED"}
@@ -69,7 +71,7 @@ def parameter_combination_ignores_percent_stops(params, config):
     )
 
 
-def parameter_combination_ignores_max_stop_loss(params, config):
+def parameter_combination_ignores_atr_caps(params, config):
     use_atr_stops = params.get("USE_ATR_STOPS", config.USE_ATR_STOPS)
     stop_mode = str(params.get("STOP_MODE", config.STOP_MODE)).strip().upper()
 
@@ -84,8 +86,8 @@ def normalize_parameter_combination(params, config):
             if key in params:
                 params[key] = getattr(config, key)
 
-    if parameter_combination_ignores_max_stop_loss(params, config):
-        for key in MAX_STOP_LOSS_PARAMETER_NAMES:
+    if parameter_combination_ignores_atr_caps(params, config):
+        for key in ATR_CAP_PARAMETER_NAMES:
             if key in params:
                 params[key] = getattr(config, key)
 
