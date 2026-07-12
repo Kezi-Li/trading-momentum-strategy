@@ -17,7 +17,7 @@ CONFIG = make_default_config()
 # Dates and tuning
 # ============================================================
 CONFIG.DATA_START_DATE = "2019-06-01"
-CONFIG.END_DATE = "2026-07-06"
+CONFIG.END_DATE = "2026-07-12s"
 CONFIG.TUNING_START_DATE = "2020-05-01"
 CONFIG.TUNING_END_DATE = "2025-11-01"
 CONFIG.FINAL_TEST_START_DATE = "2025-11-02"
