@@ -12,6 +12,7 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import PercentFormatter
 import pandas as pd
 
+from momentum_strategy.config import format_parameter_for_display
 from momentum_strategy.data import download_data
 from momentum_strategy.indicators import add_indicators
 from momentum_strategy.performance import (
@@ -25,7 +26,7 @@ from momentum_strategy.tuning import (
     iter_tuning_candidates,
     select_best_parameters_on_training_window,
 )
-from momentum_strategy.universe import get_universe_tickers
+from momentum_strategy.universe import get_backtest_universe
 from strategy_settings import CONFIG
 
 
@@ -107,12 +108,19 @@ def plot_live_tuning_returns(
 
 
 def tune_live_parameters(config):
-    universe_tickers = get_universe_tickers(config)
     train_start, train_end = get_live_tuning_window(config)
     data_end_date = get_live_data_end_date(config, train_end)
+    universe_tickers = get_backtest_universe(
+        config,
+        train_start,
+        train_end,
+    )
 
     print("Downloading data...")
-    print(f"Universe: {config.UNIVERSE} ({len(universe_tickers)} tickers)")
+    print(
+        f"Universe: {config.UNIVERSE} "
+        f"({len(universe_tickers)} point-in-time union tickers)"
+    )
     print(f"Data download period: {config.DATA_START_DATE} to {data_end_date}")
     print(f"Live tuning window: {train_start.date()} to {train_end.date()}")
 
@@ -210,7 +218,10 @@ def tune_live_parameters(config):
 
     print("\n================ Live Trading Parameters ================")
     for key, value in best_params.items():
-        print(f"{key}: {value}")
+        print(
+            f"{key}: "
+            f"{format_parameter_for_display(live_tuning_config, key, value)}"
+        )
 
     print("\n================ Live Training Performance ================")
     for key, value in strategy_metrics.items():

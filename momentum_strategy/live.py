@@ -5,10 +5,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from .config import format_parameter_for_display
 from .data import download_data
 from .indicators import add_indicators
 from .signals import (
     EXIT_DEBUG_COLUMNS,
+    TRAILING_STOP_COLUMN,
+    TRAILING_STOP_STATE_KEY,
     build_exit_debug,
     calculate_stop_prices,
     calculate_buy_shares,
@@ -43,6 +46,7 @@ def create_holdings_template(live_config):
             "EntryATR",
             "EntryDate",
             "HighestClose",
+            TRAILING_STOP_COLUMN,
             "LastPrice",
             "LastUpdated",
             "FailedFilterDays",
@@ -69,6 +73,7 @@ def load_current_holdings(live_config):
                 "EntryATR",
                 "EntryDate",
                 "HighestClose",
+                TRAILING_STOP_COLUMN,
                 "FailedFilterDays",
             ]
         )
@@ -90,11 +95,47 @@ def load_current_holdings(live_config):
         holdings["EntryATR"] = pd.NA
     if "EntryDate" not in holdings.columns:
         holdings["EntryDate"] = pd.NA
+    if TRAILING_STOP_COLUMN not in holdings.columns:
+        holdings[TRAILING_STOP_COLUMN] = pd.NA
     if "FailedFilterDays" not in holdings.columns:
         holdings["FailedFilterDays"] = 0
 
     holdings = holdings.dropna(subset=["Ticker"]).copy()
     holdings["Ticker"] = holdings["Ticker"].astype(str).str.upper().str.strip()
+
+    raw_entry_dates = holdings["EntryDate"].astype("string").str.strip()
+    parsed_entry_dates = pd.to_datetime(raw_entry_dates, errors="coerce")
+    invalid_entry_dates = (
+        raw_entry_dates.notna()
+        & raw_entry_dates.ne("")
+        & parsed_entry_dates.isna()
+    )
+    if invalid_entry_dates.any():
+        invalid_tickers = ", ".join(
+            holdings.loc[invalid_entry_dates, "Ticker"].tolist()
+        )
+        print(
+            f"Warning: invalid EntryDate in {live_config.HOLDINGS_FILE} for "
+            f"{invalid_tickers}; treating it as missing. Use YYYY-MM-DD."
+        )
+    holdings["EntryDate"] = parsed_entry_dates
+
+    raw_trailing_stops = holdings[TRAILING_STOP_COLUMN].astype("string").str.strip()
+    parsed_trailing_stops = pd.to_numeric(raw_trailing_stops, errors="coerce")
+    invalid_trailing_stops = (
+        raw_trailing_stops.notna()
+        & raw_trailing_stops.ne("")
+        & (parsed_trailing_stops.isna() | (parsed_trailing_stops <= 0))
+    )
+    if invalid_trailing_stops.any():
+        invalid_tickers = ", ".join(
+            holdings.loc[invalid_trailing_stops, "Ticker"].tolist()
+        )
+        raise ValueError(
+            f"Invalid {TRAILING_STOP_COLUMN} in {live_config.HOLDINGS_FILE} "
+            f"for {invalid_tickers}; use a positive price or leave it blank."
+        )
+    holdings[TRAILING_STOP_COLUMN] = parsed_trailing_stops
 
     for column in [
         "Shares",
@@ -221,12 +262,54 @@ def holdings_to_positions(holdings):
                 else pd.NA
             ),
             "highest_close": float(row["HighestClose"]),
+            TRAILING_STOP_STATE_KEY: (
+                float(row[TRAILING_STOP_COLUMN])
+                if pd.notna(row[TRAILING_STOP_COLUMN])
+                else np.nan
+            ),
             "failed_filter_days": int(row["FailedFilterDays"])
             if "FailedFilterDays" in row and pd.notna(row["FailedFilterDays"])
             else 0,
         }
 
     return positions
+
+
+def save_live_position_state(live_config, positions):
+    """Persist live high-water marks and ratcheted trailing stops."""
+    if not live_config.HOLDINGS_FILE.exists():
+        return
+
+    holdings = pd.read_csv(live_config.HOLDINGS_FILE)
+    if holdings.empty or "Ticker" not in holdings.columns:
+        return
+
+    if "HighestClose" not in holdings.columns:
+        holdings["HighestClose"] = pd.NA
+    if TRAILING_STOP_COLUMN not in holdings.columns:
+        holdings[TRAILING_STOP_COLUMN] = pd.NA
+
+    holdings["Ticker"] = holdings["Ticker"].astype(str).str.upper().str.strip()
+
+    for ticker, position in positions.items():
+        mask = holdings["Ticker"] == ticker
+        if not mask.any():
+            continue
+
+        highest_close = pd.to_numeric(
+            position.get("highest_close"),
+            errors="coerce",
+        )
+        trailing_stop = pd.to_numeric(
+            position.get(TRAILING_STOP_STATE_KEY),
+            errors="coerce",
+        )
+        if pd.notna(highest_close) and highest_close > 0:
+            holdings.loc[mask, "HighestClose"] = float(highest_close)
+        if pd.notna(trailing_stop) and trailing_stop > 0:
+            holdings.loc[mask, TRAILING_STOP_COLUMN] = float(trailing_stop)
+
+    holdings.to_csv(live_config.HOLDINGS_FILE, index=False)
 
 
 def save_live_exit_state(live_config, positions, signal_date):
@@ -301,7 +384,10 @@ def load_live_selected_parameters(strategy_config, live_config):
 
     print(f"Loaded selected parameters from {live_config.SELECTED_PARAMETERS_FILE}:")
     for key in params:
-        print(f"  {key}: {getattr(strategy_config, key)}")
+        print(
+            f"  {key}: "
+            f"{format_parameter_for_display(strategy_config, key)}"
+        )
 
 
 def get_download_end_date():
@@ -352,11 +438,20 @@ def generate_stop_orders(strategy_config, data, positions, signal_date):
             **position,
             "highest_close": highest_close,
         }
+        signal_row = data[ticker].loc[signal_date]
         stop_prices = calculate_stop_prices(
             strategy_config,
             position_for_stop,
-            data[ticker].loc[signal_date],
+            signal_row,
+            # This report is generated after signal_date has closed for
+            # manual action on the next session, so signal-date ATR is the
+            # prior-session ATR for the contemplated order.
+            prior_atr=signal_row.get("ATR14", np.nan),
         )
+        # Keep both values in the durable position state. The candidate stop
+        # has already been ratcheted against any previously saved level.
+        position["highest_close"] = highest_close
+        position[TRAILING_STOP_STATE_KEY] = stop_prices["Trailing Stop"]
 
         stop_loss_triggered = close < stop_prices["Stop Loss"]
         trailing_stop_triggered = close < stop_prices["Trailing Stop"]
@@ -668,6 +763,8 @@ def run_live_signals(strategy_config, live_config):
         positions,
         signal_date,
     )
+    # This must run every signal session, not only scheduled rebalance days.
+    save_live_position_state(live_config, positions)
     rebalance_orders = []
 
     if is_rebalance_date(strategy_config, signal_date):

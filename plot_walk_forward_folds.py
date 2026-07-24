@@ -17,7 +17,7 @@ from momentum_strategy.performance import (
     run_strategy_period,
 )
 from momentum_strategy.data import download_data
-from momentum_strategy.universe import get_universe_tickers
+from momentum_strategy.universe import get_backtest_universe
 from strategy_settings import CONFIG
 
 
@@ -143,7 +143,11 @@ def plot_combined_fold_returns(fold_returns):
 
 def main():
     walk_forward_results = load_walk_forward_results()
-    universe_tickers = get_universe_tickers(CONFIG)
+    universe_tickers = get_backtest_universe(
+        CONFIG,
+        CONFIG.DATA_START_DATE,
+        CONFIG.END_DATE,
+    )
 
     print("Downloading data...")
     data = download_data(

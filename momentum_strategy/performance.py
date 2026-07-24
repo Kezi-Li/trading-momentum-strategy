@@ -4,41 +4,102 @@ import pandas as pd
 from .backtest import backtest
 
 
-def calculate_performance(equity_curve, initial_capital):
-    equity_curve = equity_curve.copy()
-    equity_curve["DailyReturn"] = equity_curve["PortfolioValue"].pct_change()
-    equity_curve = equity_curve.dropna()
+TRADING_DAYS_PER_YEAR = 252
 
-    if equity_curve.empty:
-        raise ValueError("Not enough equity-curve rows to calculate performance.")
 
-    final_value = equity_curve["PortfolioValue"].iloc[-1]
+def _validate_initial_capital(initial_capital):
+    try:
+        initial_capital = float(initial_capital)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Initial capital must be a positive finite number.") from exc
+
+    if not np.isfinite(initial_capital) or initial_capital <= 0:
+        raise ValueError("Initial capital must be a positive finite number.")
+
+    return initial_capital
+
+
+def _valid_values(frame, column, label):
+    if column not in frame.columns:
+        raise ValueError(f"{label} is missing the required {column} column.")
+
+    values = pd.to_numeric(frame[column], errors="coerce")
+    if values.empty:
+        raise ValueError(f"No valid {label.lower()} values are available.")
+
+    invalid = ~np.isfinite(values)
+    if invalid.any():
+        invalid_dates = [str(value) for value in values.index[invalid][:3]]
+        raise ValueError(
+            f"{label} contains missing or non-finite {column} values at "
+            f"{', '.join(invalid_dates)}; incomplete observations cannot be "
+            "silently removed from performance calculations."
+        )
+
+    if (values <= 0).any():
+        raise ValueError(f"{label} values must be positive finite numbers.")
+
+    return values.astype(float)
+
+
+def _annualized_growth(final_value, initial_capital, return_periods):
+    if return_periods == 0:
+        # A single unchanged observation is a valid flat result. If it differs
+        # from initial capital, there is no elapsed period over which to
+        # annualize the change honestly.
+        if np.isclose(final_value, initial_capital):
+            return 0.0
+        return np.nan
+
+    return (
+        (final_value / initial_capital)
+        ** (TRADING_DAYS_PER_YEAR / return_periods)
+        - 1
+    )
+
+
+def _performance_metrics(values, initial_capital):
+    daily_returns = values.pct_change(fill_method=None).dropna()
+    final_value = float(values.iloc[-1])
     total_return = final_value / initial_capital - 1
+    cagr = _annualized_growth(
+        final_value,
+        initial_capital,
+        len(daily_returns),
+    )
 
-    num_days = len(equity_curve)
-    years = num_days / 252
-
-    cagr = (final_value / initial_capital) ** (1 / years) - 1
-
-    daily_ret = equity_curve["DailyReturn"]
-    daily_std = daily_ret.std()
+    daily_std = daily_returns.std()
     if pd.isna(daily_std) or daily_std == 0:
         sharpe = 0.0
     else:
-        sharpe = np.sqrt(252) * daily_ret.mean() / daily_std
+        sharpe = (
+            np.sqrt(TRADING_DAYS_PER_YEAR)
+            * daily_returns.mean()
+            / daily_std
+        )
 
-    rolling_max = equity_curve["PortfolioValue"].cummax()
-    drawdown = equity_curve["PortfolioValue"] / rolling_max - 1
-    max_drawdown = drawdown.min()
+    # Keep the initial observation in the drawdown series. Initial capital is
+    # also the starting high-water mark in case the first recorded portfolio
+    # value is already below it.
+    rolling_max = values.cummax().clip(lower=initial_capital)
+    drawdown = values / rolling_max - 1
 
     results = {
         "Final Value": final_value,
         "Total Return": total_return,
         "CAGR": cagr,
-        "Sharpe Ratio": sharpe,
-        "Max Drawdown": max_drawdown,
+        "Sharpe Ratio": float(sharpe),
+        "Max Drawdown": float(drawdown.min()),
     }
 
+    return results, drawdown, daily_returns
+
+
+def calculate_performance(equity_curve, initial_capital):
+    equity_curve = equity_curve.copy()
+    initial_capital = _validate_initial_capital(initial_capital)
+    values = _valid_values(equity_curve, "PortfolioValue", "Equity curve")
+    results, drawdown, _ = _performance_metrics(values, initial_capital)
     return results, drawdown
 
 
@@ -49,34 +110,14 @@ def benchmark_performance(config, data, ticker, start_date, end_date):
     if df.empty:
         raise ValueError("No benchmark data found in the evaluated backtest period.")
 
-    initial_price = df["Close"].iloc[0]
-    df["BenchmarkValue"] = config.INITIAL_CAPITAL * df["Close"] / initial_price
+    initial_capital = _validate_initial_capital(config.INITIAL_CAPITAL)
+    close = _valid_values(df, "Close", "Benchmark price")
 
-    df["DailyReturn"] = df["BenchmarkValue"].pct_change()
-
-    final_value = df["BenchmarkValue"].iloc[-1]
-    total_return = final_value / config.INITIAL_CAPITAL - 1
-
-    years = len(df) / 252
-    cagr = (final_value / config.INITIAL_CAPITAL) ** (1 / years) - 1
-
-    daily_std = df["DailyReturn"].std()
-    if pd.isna(daily_std) or daily_std == 0:
-        sharpe = 0.0
-    else:
-        sharpe = np.sqrt(252) * df["DailyReturn"].mean() / daily_std
-
-    rolling_max = df["BenchmarkValue"].cummax()
-    drawdown = df["BenchmarkValue"] / rolling_max - 1
-    max_drawdown = drawdown.min()
-
-    results = {
-        "Final Value": final_value,
-        "Total Return": total_return,
-        "CAGR": cagr,
-        "Sharpe Ratio": sharpe,
-        "Max Drawdown": max_drawdown,
-    }
+    initial_price = close.iloc[0]
+    df["BenchmarkValue"] = initial_capital * close / initial_price
+    values = _valid_values(df, "BenchmarkValue", "Benchmark")
+    results, _, daily_returns = _performance_metrics(values, initial_capital)
+    df["DailyReturn"] = daily_returns.reindex(df.index)
 
     return df, results
 

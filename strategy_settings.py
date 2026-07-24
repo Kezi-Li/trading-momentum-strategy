@@ -17,7 +17,7 @@ CONFIG = make_default_config()
 # Dates and tuning
 # ============================================================
 CONFIG.DATA_START_DATE = "2019-06-01"
-CONFIG.END_DATE = "2026-07-12s"
+CONFIG.END_DATE = "2026-07-18"
 CONFIG.TUNING_START_DATE = "2020-05-01"
 CONFIG.TUNING_END_DATE = "2025-11-01"
 CONFIG.FINAL_TEST_START_DATE = "2025-11-02"
@@ -52,6 +52,16 @@ CONFIG.STRATEGY_DRAWDOWN_PLOT_FILE = "outputs/strategy_drawdown.png"
 # Universe and schedule
 # ============================================================
 CONFIG.UNIVERSE = "NASDAQ100"
+# None uses the bundled, versioned point-in-time Nasdaq-100 history. Set this
+# to an audited replacement JSON file when using institutional index data.
+CONFIG.UNIVERSE_HISTORY_FILE = None
+# Optional directory of adjusted TICKER.csv files with
+# Date,Open,High,Low,Close,Volume columns. This is required for historical
+# constituents that Yahoo no longer serves.
+CONFIG.HISTORICAL_PRICE_DATA_DIR = "historical_prices"
+# Defaults include verified Yahoo predecessor histories such as FB -> META.
+# Add only true ticker/security continuities, never acquirer price series.
+CONFIG.REQUIRE_COMPLETE_POINT_IN_TIME_DATA = True
 CONFIG.MARKET_TICKER = "QQQ"
 CONFIG.COMPARISON_BENCHMARK_TICKERS = ["SPY"]
 CONFIG.REBALANCE_FREQUENCY = "DAILY"
@@ -65,6 +75,9 @@ CONFIG.MAX_HOLDINGS = 5
 CONFIG.MAX_POSITION_WEIGHT = 0.20
 CONFIG.ALLOW_FRACTIONAL_SHARES = True
 CONFIG.SLIPPAGE = 0.001
+# Carry/flag temporarily missing or partial held-position quotes for at most
+# this many reference sessions, then stop for manual data resolution.
+CONFIG.MAX_STALE_PRICE_SESSIONS = 5
 
 CONFIG.STOP_LOSS_PCT = 0.06
 CONFIG.TRAILING_STOP_PCT = 0.15
@@ -76,6 +89,9 @@ CONFIG.set_atr_stop_modes(ATR_STOP_MODE_CHOICE)
 
 CONFIG.STOP_ATR_MULTIPLIER = 2.5
 CONFIG.TRAILING_ATR_MULTIPLIER = 3.0
+# These maximum percentage distances are enforced only by ATR_CAPPED.
+# ATR_ONLY intentionally uses uncapped ATR distances; summaries mark the
+# values inactive when that mode is selected.
 CONFIG.MAX_STOP_LOSS_PCT = 0.12
 CONFIG.MAX_TRAILING_STOP_PCT = 0.15
 CONFIG.PARAMETER_GRID["MAX_TRAILING_STOP_PCT"] = [0.12, 0.15]

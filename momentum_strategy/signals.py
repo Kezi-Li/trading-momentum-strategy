@@ -3,6 +3,8 @@ import pandas as pd
 
 
 FILTER_EXIT_REASONS = {"Failed Filter", "Rank Dropped"}
+TRAILING_STOP_STATE_KEY = "trailing_stop_price"
+TRAILING_STOP_COLUMN = "TrailingStopPrice"
 
 EXIT_DEBUG_COLUMNS = [
     "FailedCriteria",
@@ -72,7 +74,12 @@ def get_buy_candidate_tickers(config, scores):
 
 
 def is_valid_price(value):
-    return pd.notna(value) and value > 0
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return False
+
+    return np.isfinite(value) and value > 0
 
 
 def row_value(row, column):
@@ -82,15 +89,29 @@ def row_value(row, column):
     return row.get(column, np.nan)
 
 
-def get_position_atr(position, row=None):
+def get_position_atr(position, row=None, prior_atr=None):
+    """Return entry ATR and the ATR that is valid for the stop decision.
+
+    ``prior_atr`` is intentionally explicit: callers checking a stop during
+    session t should pass the ATR calculated through session t-1.  If it is
+    omitted, only ``ATR14_Prior`` is read from ``row``; silently falling back
+    to the current session's ATR would introduce look-ahead bias.
+    """
     entry_atr = position.get("entry_atr", np.nan)
-    current_atr = row_value(row, "ATR14")
+    stop_atr = (
+        prior_atr
+        if prior_atr is not None
+        else row_value(row, "ATR14_Prior")
+    )
 
     if is_valid_price(entry_atr):
-        return float(entry_atr), float(current_atr) if is_valid_price(current_atr) else float(entry_atr)
+        return (
+            float(entry_atr),
+            float(stop_atr) if is_valid_price(stop_atr) else float(entry_atr),
+        )
 
-    if is_valid_price(current_atr):
-        return float(current_atr), float(current_atr)
+    if is_valid_price(stop_atr):
+        return float(stop_atr), float(stop_atr)
 
     return np.nan, np.nan
 
@@ -109,17 +130,21 @@ def calculate_percentage_stop_prices(config, position):
     }
 
 
-def calculate_atr_stop_prices(config, position, row=None):
-    entry_atr, current_atr = get_position_atr(position, row)
+def calculate_atr_stop_prices(config, position, row=None, prior_atr=None):
+    entry_atr, stop_atr = get_position_atr(
+        position,
+        row,
+        prior_atr=prior_atr,
+    )
 
-    if not is_valid_price(entry_atr) or not is_valid_price(current_atr):
+    if not is_valid_price(entry_atr) or not is_valid_price(stop_atr):
         return calculate_percentage_stop_prices(config, position)
 
     stop_loss_price = (
         position["entry_price"] - config.STOP_ATR_MULTIPLIER * entry_atr
     )
     trailing_stop_price = (
-        position["highest_close"] - config.TRAILING_ATR_MULTIPLIER * current_atr
+        position["highest_close"] - config.TRAILING_ATR_MULTIPLIER * stop_atr
     )
 
     if config.STOP_MODE.upper() == "ATR_CAPPED":
@@ -155,30 +180,74 @@ def combine_stop_price(mode, percent_price, atr_price):
     )
 
 
-def calculate_stop_prices(config, position, row=None):
+def calculate_stop_prices(
+    config,
+    position,
+    row=None,
+    prior_atr=None,
+    previous_trailing_stop=None,
+):
+    """Calculate long stop prices using only explicitly available inputs.
+
+    When a previous trailing-stop value is supplied (or stored on the
+    position), the returned trailing stop is ratcheted: it can rise but can
+    never decrease.
+    """
     percent_prices = calculate_percentage_stop_prices(config, position)
 
     if not config.USE_ATR_STOPS:
-        return percent_prices
-
-    atr_prices = calculate_atr_stop_prices(config, position, row)
-
-    return {
-        reason: combine_stop_price(
-            config.STOP_MODE,
-            percent_prices[reason],
-            atr_prices[reason],
+        stop_prices = percent_prices
+    else:
+        atr_prices = calculate_atr_stop_prices(
+            config,
+            position,
+            row,
+            prior_atr=prior_atr,
         )
-        for reason in percent_prices
-    }
+
+        stop_prices = {
+            reason: combine_stop_price(
+                config.STOP_MODE,
+                percent_prices[reason],
+                atr_prices[reason],
+            )
+            for reason in percent_prices
+        }
+
+    if previous_trailing_stop is None:
+        previous_trailing_stop = position.get(TRAILING_STOP_STATE_KEY, np.nan)
+
+    if is_valid_price(previous_trailing_stop):
+        stop_prices["Trailing Stop"] = max(
+            stop_prices["Trailing Stop"],
+            float(previous_trailing_stop),
+        )
+
+    return stop_prices
 
 
-def get_triggered_stop_order(config, position, row):
+def get_triggered_stop_order(
+    config,
+    position,
+    row,
+    prior_atr=None,
+    previous_trailing_stop=None,
+):
     stop_candidates = []
-    stop_prices = calculate_stop_prices(config, position, row)
+    stop_prices = calculate_stop_prices(
+        config,
+        position,
+        row,
+        prior_atr=prior_atr,
+        previous_trailing_stop=previous_trailing_stop,
+    )
 
     stop_loss_price = stop_prices["Stop Loss"]
     trailing_stop_price = stop_prices["Trailing Stop"]
+
+    # The backtest passes a mutable position dictionary. Persisting the level
+    # here guarantees that the next session cannot loosen the trailing stop.
+    position[TRAILING_STOP_STATE_KEY] = trailing_stop_price
 
     if row["Low"] <= stop_loss_price:
         stop_candidates.append(("Stop Loss", stop_loss_price))
@@ -206,6 +275,7 @@ def get_position_holding_days(
     date_index=None,
     market_df=None,
 ):
+    fallback_holding_days = max(0, int(getattr(config, "MIN_HOLD_DAYS", 0)))
     entry_index = position.get("entry_index")
 
     if entry_index is not None and date_index is not None and pd.notna(entry_index):
@@ -213,6 +283,10 @@ def get_position_holding_days(
 
     entry_date = position.get("entry_date")
     if entry_date is not None and pd.notna(entry_date) and date is not None:
+        entry_date = pd.to_datetime(entry_date, errors="coerce")
+        if pd.isna(entry_date):
+            return fallback_holding_days
+
         entry_date = pd.Timestamp(entry_date).normalize()
         current_date = pd.Timestamp(date).normalize()
 
@@ -229,7 +303,7 @@ def get_position_holding_days(
 
         return max(0, (current_date - entry_date).days)
 
-    return max(0, int(getattr(config, "MIN_HOLD_DAYS", 0)))
+    return fallback_holding_days
 
 
 def get_position_row(data, ticker, date):
@@ -524,7 +598,12 @@ def rank_stocks(config, data, tickers, market_df, date):
     market_r20 = market_df.loc[date, "R20"]
     market_r60 = market_df.loc[date, "R60"]
 
-    for ticker in tickers:
+    if hasattr(tickers, "tickers_as_of"):
+        eligible_tickers = tickers.tickers_as_of(date)
+    else:
+        eligible_tickers = tickers
+
+    for ticker in eligible_tickers:
         df = data.get(ticker)
 
         if df is None or date not in df.index:

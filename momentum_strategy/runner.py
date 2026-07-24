@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from .config import format_parameter_for_display
 from .data import download_data
 from .indicators import add_indicators
 from .performance import comparison_benchmark_performance, run_strategy_period
@@ -9,7 +10,7 @@ from .tuning import (
     test_fold_parameters_on_final_period,
     tune_parameters,
 )
-from .universe import get_universe_tickers
+from .universe import get_backtest_universe
 
 
 def ensure_parent_dir(file_path):
@@ -27,10 +28,17 @@ def print_metric_block(title, results):
 
 def run_backtest(config):
     Path(config.OUTPUT_DIR).mkdir(parents=True, exist_ok=True)
-    universe_tickers = get_universe_tickers(config)
+    universe_tickers = get_backtest_universe(
+        config,
+        config.DATA_START_DATE,
+        config.END_DATE,
+    )
 
     print("Downloading data...")
-    print(f"Universe: {config.UNIVERSE} ({len(universe_tickers)} tickers)")
+    print(
+        f"Universe: {config.UNIVERSE} "
+        f"({len(universe_tickers)} point-in-time union tickers)"
+    )
     print(f"Data download period: {config.DATA_START_DATE} to {config.END_DATE}")
     print(
         f"Final test period: "
@@ -92,18 +100,18 @@ def run_backtest(config):
             index=False,
         )
 
+        config.apply_parameters(best_params)
+
         print("\n================ Best Tuning Parameters ================")
         for key, value in best_params.items():
-            print(f"{key}: {value}")
-
-        config.apply_parameters(best_params)
+            print(f"{key}: {format_parameter_for_display(config, key, value)}")
 
     elif config.USE_SAVED_TUNED_PARAMETERS:
         best_params = load_selected_parameters(config)
 
         print("\n================ Loaded Tuned Parameters ================")
         for key, value in best_params.items():
-            print(f"{key}: {value}")
+            print(f"{key}: {format_parameter_for_display(config, key, value)}")
 
     else:
         best_params = config.current_parameters()

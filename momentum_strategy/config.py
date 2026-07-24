@@ -10,6 +10,17 @@ DEFAULT_TICKERS = [
     "AMAT", "LRCX", "TXN", "ASML", "TSM",
 ]
 
+# Yahoo keeps the predecessor's adjusted history under these successor
+# symbols. These are ticker/security continuities, not mappings from an
+# acquired company to the acquirer's unrelated price series.
+DEFAULT_DATA_TICKER_ALIASES = {
+    "FB": "META",
+    "CTRP": "TCOM",
+    "NLOK": "GEN",
+    "WLTW": "WTW",
+    "MYL": "VTRS",
+}
+
 DEFAULT_PARAMETER_GRID = {
     "MAX_HOLDINGS": [5],
     "STOP_LOSS_PCT": [0.06],
@@ -74,6 +85,10 @@ DEFAULT_FACTOR_WEIGHT_GRID = [
 ]
 
 VALID_STOP_MODES = {"ATR_ONLY", "ATR_CAPPED", "WIDER", "TIGHTER"}
+ATR_CAP_PARAMETER_NAMES = {
+    "MAX_STOP_LOSS_PCT",
+    "MAX_TRAILING_STOP_PCT",
+}
 
 ATR_STOP_MODE_CHOICES = {
     "ATR_CAPPED": ["ATR_CAPPED"],
@@ -146,6 +161,32 @@ def normalize_atr_stop_mode_choice(choice):
     return list(dict.fromkeys(modes))
 
 
+def atr_percentage_caps_are_active(config):
+    """Return whether the maximum percentage distances constrain ATR stops."""
+    return bool(config.USE_ATR_STOPS) and config.STOP_MODE.upper() == "ATR_CAPPED"
+
+
+def format_parameter_for_display(config, name, value=None):
+    """Format a parameter without implying that an inactive value is enforced."""
+    if value is None:
+        value = getattr(config, name)
+
+    rendered = str(value)
+    if name not in ATR_CAP_PARAMETER_NAMES:
+        return rendered
+
+    if not config.USE_ATR_STOPS:
+        return f"{rendered} (inactive: ATR stops are disabled)"
+
+    if config.STOP_MODE.upper() != "ATR_CAPPED":
+        return (
+            f"{rendered} (inactive for {config.STOP_MODE}; "
+            "enforced only by ATR_CAPPED)"
+        )
+
+    return rendered
+
+
 @dataclass
 class StrategyConfig:
     DATA_START_DATE: str = "2018-06-01"
@@ -188,6 +229,13 @@ class StrategyConfig:
     )
     UNIVERSE: str = "NASDAQ100"
     TICKERS: list[str] = field(default_factory=lambda: deepcopy(DEFAULT_TICKERS))
+    UNIVERSE_HISTORY_FILE: str | None = None
+    HISTORICAL_PRICE_DATA_DIR: str | None = "historical_prices"
+    DATA_TICKER_ALIASES: dict[str, str] = field(
+        default_factory=lambda: deepcopy(DEFAULT_DATA_TICKER_ALIASES)
+    )
+    REQUIRE_COMPLETE_POINT_IN_TIME_DATA: bool = True
+    MAX_STALE_PRICE_SESSIONS: int = 5
 
     REBALANCE_FREQUENCY: str = "DAILY"
     REBALANCE_WEEKDAY: int = 4

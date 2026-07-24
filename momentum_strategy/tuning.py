@@ -61,6 +61,15 @@ def stop_modes_ignore_percent_stops(parameter_grid, config):
     )
 
 
+def stop_modes_ignore_atr_caps(parameter_grid, config):
+    stop_modes = parameter_grid.get("STOP_MODE", [config.STOP_MODE])
+
+    return bool(stop_modes) and all(
+        str(stop_mode).strip().upper() != "ATR_CAPPED"
+        for stop_mode in stop_modes
+    )
+
+
 def parameter_combination_ignores_percent_stops(params, config):
     use_atr_stops = params.get("USE_ATR_STOPS", config.USE_ATR_STOPS)
     stop_mode = str(params.get("STOP_MODE", config.STOP_MODE)).strip().upper()
@@ -75,7 +84,14 @@ def parameter_combination_ignores_atr_caps(params, config):
     use_atr_stops = params.get("USE_ATR_STOPS", config.USE_ATR_STOPS)
     stop_mode = str(params.get("STOP_MODE", config.STOP_MODE)).strip().upper()
 
-    return parameter_value_is_true(use_atr_stops) and stop_mode != "ATR_CAPPED"
+    return not (
+        parameter_value_is_true(use_atr_stops)
+        and stop_mode == "ATR_CAPPED"
+    )
+
+
+def parameter_combination_uses_atr_caps(params, config):
+    return not parameter_combination_ignores_atr_caps(params, config)
 
 
 def normalize_parameter_combination(params, config):
@@ -122,6 +138,11 @@ def effective_parameter_grid(config):
         and stop_modes_ignore_percent_stops(parameter_grid, config)
     ):
         collapse_grid_parameters(parameter_grid, PERCENT_STOP_PARAMETER_NAMES, config)
+
+    # Do not build and then deduplicate a Cartesian product of cap values when
+    # no selected stop mode can use those parameters.
+    if stop_modes_ignore_atr_caps(parameter_grid, config):
+        collapse_grid_parameters(parameter_grid, ATR_CAP_PARAMETER_NAMES, config)
 
     return parameter_grid
 
@@ -324,9 +345,18 @@ def init_tuning_worker(config, data, tickers):
     _TUNING_WORKER_TICKERS = tickers
 
 
-def build_training_row(params, fold_label, candidate_number, train_start, train_end, metrics):
+def build_training_row(
+    config,
+    params,
+    fold_label,
+    candidate_number,
+    train_start,
+    train_end,
+    metrics,
+):
     return {
         **params,
+        "ATR_CAPS_ACTIVE": parameter_combination_uses_atr_caps(params, config),
         "Fold": fold_label,
         "Candidate": candidate_number,
         "Train Start": train_start,
@@ -353,6 +383,7 @@ def evaluate_training_candidate(config, data, tickers, task):
         train_end,
     )
     row = build_training_row(
+        config,
         params,
         fold_label,
         candidate_number,
@@ -474,6 +505,10 @@ def tune_parameters(config, data, tickers):
             fold_rows.append(
                 {
                     **selected_params,
+                    "ATR_CAPS_ACTIVE": parameter_combination_uses_atr_caps(
+                        selected_params,
+                        config,
+                    ),
                     "Fold": fold["Fold"],
                     "Train Start": fold["TrainStart"],
                     "Train End": fold["TrainEnd"],
@@ -616,6 +651,10 @@ def test_fold_parameters_on_final_period(config, data, tickers, walk_forward_res
                 "Validation Start": fold_row["Validation Start"],
                 "Validation End": fold_row["Validation End"],
                 **params,
+                "ATR_CAPS_ACTIVE": parameter_combination_uses_atr_caps(
+                    params,
+                    config,
+                ),
                 "Final Test Score": metrics["Score"],
                 "Final Test Final Value": metrics["Final Value"],
                 "Final Test Total Return": metrics["Total Return"],

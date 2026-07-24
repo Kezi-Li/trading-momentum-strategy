@@ -44,7 +44,7 @@ from momentum_strategy.tuning import (
     tune_parameters as _tune_parameters,
 )
 from momentum_strategy.universe import (
-    get_universe_tickers as _get_universe_tickers,
+    get_backtest_universe as _get_backtest_universe,
     read_html_tables,
     to_yahoo_symbol,
 )
@@ -60,7 +60,11 @@ _sync_module_globals()
 
 
 def get_universe_tickers():
-    return _get_universe_tickers(CONFIG)
+    return _get_backtest_universe(
+        CONFIG,
+        CONFIG.DATA_START_DATE,
+        CONFIG.END_DATE,
+    )
 
 
 def is_rebalance_date(date):

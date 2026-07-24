@@ -23,3 +23,6 @@ live_rankings.csv
 # Local account state
 live_trading/*.csv
 selected_parameters.csv
+
+# Potentially licensed point-in-time price files
+historical_prices/*.csv

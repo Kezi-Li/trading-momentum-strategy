@@ -3,7 +3,7 @@ import datetime as dt
 import pandas as pd
 import yfinance as yf
 
-from .signals import calculate_stop_prices
+from .signals import TRAILING_STOP_COLUMN
 
 
 HOLDING_COLUMNS = [
@@ -13,6 +13,7 @@ HOLDING_COLUMNS = [
     "EntryATR",
     "EntryDate",
     "HighestClose",
+    TRAILING_STOP_COLUMN,
     "LastPrice",
     "LastUpdated",
     "FailedFilterDays",
@@ -54,6 +55,29 @@ LEDGER_COLUMNS = [
 
 def today_string():
     return dt.date.today().isoformat()
+
+
+def normalize_record_date(value):
+    if value is None:
+        return today_string()
+
+    if isinstance(value, pd.Timestamp):
+        if pd.isna(value):
+            raise ValueError("Date must be a valid date in YYYY-MM-DD format.")
+        value = value.date()
+    elif isinstance(value, dt.datetime):
+        value = value.date()
+
+    if isinstance(value, dt.date):
+        return value.isoformat()
+
+    raw_value = str(value).strip()
+    try:
+        return dt.date.fromisoformat(raw_value).isoformat()
+    except ValueError as exc:
+        raise ValueError(
+            f"Invalid date {raw_value!r}; use a real date in YYYY-MM-DD format."
+        ) from exc
 
 
 def normalize_ticker(ticker):
@@ -105,11 +129,29 @@ def load_holdings(live_config):
     for column in HOLDING_TEXT_COLUMNS:
         holdings[column] = holdings[column].astype("object")
 
+    raw_trailing_stops = holdings[TRAILING_STOP_COLUMN].astype("string").str.strip()
+    parsed_trailing_stops = pd.to_numeric(raw_trailing_stops, errors="coerce")
+    invalid_trailing_stops = (
+        raw_trailing_stops.notna()
+        & raw_trailing_stops.ne("")
+        & (parsed_trailing_stops.isna() | (parsed_trailing_stops <= 0))
+    )
+    if invalid_trailing_stops.any():
+        invalid_tickers = ", ".join(
+            holdings.loc[invalid_trailing_stops, "Ticker"].tolist()
+        )
+        raise ValueError(
+            f"Invalid {TRAILING_STOP_COLUMN} in {live_config.HOLDINGS_FILE} "
+            f"for {invalid_tickers}; use a positive price or leave it blank."
+        )
+    holdings[TRAILING_STOP_COLUMN] = parsed_trailing_stops
+
     for column in [
         "Shares",
         "EntryPrice",
         "EntryATR",
         "HighestClose",
+        TRAILING_STOP_COLUMN,
         "LastPrice",
         "FailedFilterDays",
     ]:
@@ -188,7 +230,7 @@ def record_cash(live_config, transaction_type, amount, date=None, note=""):
     if transaction_type not in {"DEPOSIT", "WITHDRAW"}:
         raise ValueError("Cash transaction type must be DEPOSIT or WITHDRAW.")
 
-    date = today_string() if date is None else date
+    date = normalize_record_date(date)
     state = load_account_state(live_config)
 
     if transaction_type == "DEPOSIT":
@@ -235,7 +277,6 @@ def record_trade(
 ):
     action = action.upper()
     ticker = normalize_ticker(ticker)
-    date = today_string() if date is None else date
 
     if action not in {"BUY", "SELL"}:
         raise ValueError("Trade action must be BUY or SELL.")
@@ -249,6 +290,7 @@ def record_trade(
     if fee < 0:
         raise ValueError("Fee cannot be negative.")
 
+    date = normalize_record_date(date)
     entry_atr = pd.to_numeric(entry_atr, errors="coerce")
 
     holdings = load_holdings(live_config)
@@ -305,6 +347,7 @@ def record_trade(
                                 "EntryATR": entry_atr,
                                 "EntryDate": date,
                                 "HighestClose": price,
+                                TRAILING_STOP_COLUMN: pd.NA,
                                 "LastPrice": price,
                                 "LastUpdated": date,
                                 "FailedFilterDays": 0,
@@ -447,6 +490,7 @@ def build_account_summary(live_config, download_prices=False):
                 "EntryPrice": entry_price,
                 "EntryATR": entry_atr,
                 "HighestClose": highest_close,
+                TRAILING_STOP_COLUMN: row[TRAILING_STOP_COLUMN],
                 "LastPrice": last_price,
                 "CostBasis": cost_basis,
                 "MarketValue": market_value,

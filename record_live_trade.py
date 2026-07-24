@@ -13,12 +13,22 @@ import argparse
 import pandas as pd
 
 from live_trading_signals import make_live_config
+from momentum_strategy.config import (
+    atr_percentage_caps_are_active,
+    format_parameter_for_display,
+)
 from momentum_strategy.trade_journal import (
     build_account_summary,
+    load_holdings,
     record_cash,
     record_trade,
+    save_holdings,
 )
-from momentum_strategy.signals import calculate_stop_prices
+from momentum_strategy.signals import (
+    TRAILING_STOP_COLUMN,
+    TRAILING_STOP_STATE_KEY,
+    calculate_stop_prices,
+)
 from momentum_strategy.tuning import load_selected_parameters
 from strategy_settings import CONFIG
 
@@ -95,11 +105,17 @@ def load_current_atr_values(live_config):
 def build_stop_order_summary(holdings_summary, live_config=None):
     stop_orders = holdings_summary.copy()
     current_atr_values = load_current_atr_values(live_config)
+    caps_active = atr_percentage_caps_are_active(CONFIG)
 
     stop_orders["StopATRMultiplier"] = CONFIG.STOP_ATR_MULTIPLIER
     stop_orders["TrailingATRMultiplier"] = CONFIG.TRAILING_ATR_MULTIPLIER
-    stop_orders["MaxStopLossPct"] = CONFIG.MAX_STOP_LOSS_PCT
-    stop_orders["MaxTrailingStopPct"] = CONFIG.MAX_TRAILING_STOP_PCT
+    stop_orders["ATRPercentageCapsActive"] = caps_active
+    stop_orders["MaxStopLossPct"] = (
+        CONFIG.MAX_STOP_LOSS_PCT if caps_active else pd.NA
+    )
+    stop_orders["MaxTrailingStopPct"] = (
+        CONFIG.MAX_TRAILING_STOP_PCT if caps_active else pd.NA
+    )
     stop_orders["StopMode"] = CONFIG.STOP_MODE
 
     for idx, row in stop_orders.iterrows():
@@ -111,10 +127,18 @@ def build_stop_order_summary(holdings_summary, live_config=None):
             "entry_price": row["EntryPrice"],
             "entry_atr": row.get("EntryATR"),
             "highest_close": row["HighestClose"],
+            TRAILING_STOP_STATE_KEY: row.get(TRAILING_STOP_COLUMN),
         }
         current_atr = pd.to_numeric(current_atr, errors="coerce")
         atr_row = pd.Series({"ATR14": current_atr}) if pd.notna(current_atr) else None
-        stop_prices = calculate_stop_prices(CONFIG, position, atr_row)
+        stop_prices = calculate_stop_prices(
+            CONFIG,
+            position,
+            atr_row,
+            # CurrentATR is from the latest completed close and the summary
+            # is for the following session.
+            prior_atr=current_atr,
+        )
         stop_orders.loc[idx, "StopLossPrice"] = stop_prices["Stop Loss"]
         stop_orders.loc[idx, "TrailingStopPrice"] = stop_prices["Trailing Stop"]
 
@@ -130,14 +154,62 @@ def build_stop_order_summary(holdings_summary, live_config=None):
     return stop_orders
 
 
+def persist_trailing_stop_prices(live_config, stop_orders):
+    """Save ratcheted stop levels displayed by the manual-order summary."""
+    if live_config is None or stop_orders.empty:
+        return
+
+    holdings = load_holdings(live_config)
+    if holdings.empty:
+        return
+
+    for _, row in stop_orders.iterrows():
+        ticker = str(row["Ticker"]).upper().strip()
+        stop_price = pd.to_numeric(row.get(TRAILING_STOP_COLUMN), errors="coerce")
+        if pd.isna(stop_price) or stop_price <= 0:
+            continue
+
+        mask = holdings["Ticker"] == ticker
+        if not mask.any():
+            continue
+
+        idx = holdings.index[mask][0]
+        previous_stop = pd.to_numeric(
+            holdings.loc[idx, TRAILING_STOP_COLUMN],
+            errors="coerce",
+        )
+        effective_stop = (
+            max(float(previous_stop), float(stop_price))
+            if pd.notna(previous_stop) and previous_stop > 0
+            else float(stop_price)
+        )
+        holdings.loc[idx, TRAILING_STOP_COLUMN] = effective_stop
+
+    save_holdings(live_config, holdings)
+
+
 def print_stop_parameter_summary():
     print("\n================ Stop Parameters ================")
     print(f"Use ATR Stops: {CONFIG.USE_ATR_STOPS}")
     print(f"Stop Mode: {CONFIG.STOP_MODE}")
     print(f"Stop ATR Multiplier: {CONFIG.STOP_ATR_MULTIPLIER:g}")
     print(f"Trailing ATR Multiplier: {CONFIG.TRAILING_ATR_MULTIPLIER:g}")
-    print(f"Max Stop Loss: {CONFIG.MAX_STOP_LOSS_PCT:.2%}")
-    print(f"Max Trailing Stop: {CONFIG.MAX_TRAILING_STOP_PCT:.2%}")
+    print(
+        "Max Stop Loss: "
+        + format_parameter_for_display(
+            CONFIG,
+            "MAX_STOP_LOSS_PCT",
+            f"{CONFIG.MAX_STOP_LOSS_PCT:.2%}",
+        )
+    )
+    print(
+        "Max Trailing Stop: "
+        + format_parameter_for_display(
+            CONFIG,
+            "MAX_TRAILING_STOP_PCT",
+            f"{CONFIG.MAX_TRAILING_STOP_PCT:.2%}",
+        )
+    )
     print(f"Fallback Stop Loss: {CONFIG.STOP_LOSS_PCT:.2%}")
     print(f"Fallback Trailing Stop: {CONFIG.TRAILING_STOP_PCT:.2%}")
     print("Current ATR Source: outputs/live_rankings.csv, fallback to EntryATR")
@@ -172,6 +244,7 @@ def print_summary(account_summary, holdings_summary, live_config=None):
             "EntryPrice",
             "EntryATR",
             "HighestClose",
+            TRAILING_STOP_COLUMN,
             "LastPrice",
             "CostBasis",
             "MarketValue",
@@ -186,6 +259,7 @@ def print_summary(account_summary, holdings_summary, live_config=None):
                     "EntryPrice": money_format,
                     "EntryATR": money_format,
                     "HighestClose": money_format,
+                    TRAILING_STOP_COLUMN: money_format,
                     "LastPrice": money_format,
                     "CostBasis": money_format,
                     "MarketValue": money_format,
@@ -199,6 +273,7 @@ def print_summary(account_summary, holdings_summary, live_config=None):
 
         print("\n================ Stop Orders To Set ================")
         stop_orders = build_stop_order_summary(holdings_summary, live_config)
+        persist_trailing_stop_prices(live_config, stop_orders)
         stop_columns = [
             "Ticker",
             "Action",

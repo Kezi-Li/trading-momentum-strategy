@@ -1,5 +1,7 @@
+import numpy as np
 import pandas as pd
 
+from .data import get_reference_session_dates
 from .signals import (
     EXIT_DEBUG_COLUMNS,
     build_exit_debug,
@@ -11,6 +13,116 @@ from .signals import (
     is_rebalance_date,
     rank_stocks,
 )
+
+
+class StalePriceError(ValueError):
+    """Raised when a held position has been unpriceable for too long."""
+
+
+def valid_price(value):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return False
+
+    return np.isfinite(value) and value > 0
+
+
+def row_on_date(data, ticker, date):
+    df = data.get(ticker)
+    if df is None or date not in df.index:
+        return None
+
+    row = df.loc[date]
+    if isinstance(row, pd.DataFrame):
+        row = row.iloc[-1]
+    return row
+
+
+def price_on_date(data, ticker, date, column):
+    row = row_on_date(data, ticker, date)
+    if row is None or column not in row.index:
+        return None
+
+    value = row[column]
+    return float(value) if valid_price(value) else None
+
+
+def last_valid_value_before(data, ticker, date, column):
+    df = data.get(ticker)
+    if df is None or column not in df.columns:
+        return np.nan
+
+    values = pd.to_numeric(df.loc[df.index < date, column], errors="coerce")
+    values = values[np.isfinite(values) & (values > 0)]
+    if values.empty:
+        return np.nan
+    return float(values.iloc[-1])
+
+
+def position_value_at_open(data, ticker, position, date):
+    open_price = price_on_date(data, ticker, date, "Open")
+    if open_price is not None:
+        return position["shares"] * open_price
+
+    mark_price = position.get("last_mark_price", position.get("entry_price"))
+    if not valid_price(mark_price):
+        raise StalePriceError(
+            f"Cannot value held position {ticker} on {date.date()}: "
+            "no valid open or prior mark."
+        )
+    return position["shares"] * float(mark_price)
+
+
+def update_position_mark(config, data, ticker, position, date):
+    close_price = price_on_date(data, ticker, date, "Close")
+    row = row_on_date(data, ticker, date)
+    stop_quote_complete = bool(
+        row is not None
+        and valid_price(row.get("Open", np.nan))
+        and valid_price(row.get("High", np.nan))
+        and valid_price(row.get("Low", np.nan))
+        and close_price is not None
+    )
+
+    if stop_quote_complete:
+        position["last_mark_price"] = close_price
+        position["last_mark_date"] = date
+        position["stale_price_sessions"] = 0
+        return close_price, False
+
+    stale_sessions = int(position.get("stale_price_sessions", 0) or 0) + 1
+    position["stale_price_sessions"] = stale_sessions
+    # A valid close is still the best end-of-day mark, even when an incomplete
+    # bar makes the session unusable for stop/ATR simulation. Such a partial
+    # quote remains flagged and counts toward the fail-closed threshold.
+    if close_price is not None:
+        position["last_mark_price"] = close_price
+        position["last_mark_date"] = date
+        mark_price = close_price
+    else:
+        mark_price = position.get("last_mark_price", position.get("entry_price"))
+    max_stale_sessions = int(getattr(config, "MAX_STALE_PRICE_SESSIONS", 5))
+
+    if max_stale_sessions < 0:
+        raise ValueError("MAX_STALE_PRICE_SESSIONS cannot be negative.")
+
+    if not valid_price(mark_price):
+        raise StalePriceError(
+            f"Cannot value held position {ticker} on {date.date()}: "
+            "no valid close or prior mark."
+        )
+
+    if stale_sessions > max_stale_sessions:
+        raise StalePriceError(
+            f"Held position {ticker} has incomplete stop/mark data for "
+            f"{stale_sessions} consecutive reference sessions as of "
+            f"{date.date()} (limit: "
+            f"{max_stale_sessions}). Resolve the halt, delisting, symbol "
+            "change, or data-vendor gap before trusting this backtest."
+        )
+
+    return float(mark_price), True
 
 
 def mark_ticker_cooldown(config, cooldown_until_index, ticker, date_index):
@@ -33,11 +145,24 @@ def is_ticker_in_cooldown(config, cooldown_until_index, ticker, date_index):
 
 
 def backtest(config, data, tickers, start_date, end_date):
+    if (
+        str(config.UNIVERSE).strip().upper() != "CUSTOM"
+        and not hasattr(tickers, "tickers_as_of")
+    ):
+        raise ValueError(
+            "Historical index backtests require a date-aware point-in-time "
+            "universe. Build it with get_backtest_universe(); current "
+            "constituents cannot be used as a historical ticker list."
+        )
+
     market_df = data[config.MARKET_TICKER]
 
-    dates = market_df.loc[
-        (market_df.index >= start_date) & (market_df.index < end_date)
-    ].index
+    dates = get_reference_session_dates(
+        config,
+        data,
+        start_date,
+        end_date,
+    )
 
     if len(dates) == 0:
         raise ValueError("No benchmark dates found in the evaluated backtest period.")
@@ -47,59 +172,86 @@ def backtest(config, data, tickers, start_date, end_date):
     portfolio_values = []
     trades = []
     pending_rebalance = None
+    deferred_sell_decisions = {}
     cooldown_until_index = {}
 
     for i, date in enumerate(dates):
+        if price_on_date(data, config.MARKET_TICKER, date, "Close") is None:
+            raise StalePriceError(
+                f"Required benchmark {config.MARKET_TICKER} has no valid close "
+                f"on reference session {date.date()}. The session "
+                "cannot be removed or treated as a market-weak signal; repair "
+                "the market data before running this backtest."
+            )
+
+        exposure = None
+        signal_date = None
+        target_tickers = []
+
         if pending_rebalance is not None:
             sell_decisions = pending_rebalance["sell_decisions"]
             exposure = pending_rebalance["exposure"]
             signal_date = pending_rebalance["signal_date"]
             target_tickers = pending_rebalance["target_tickers"]
 
-            for ticker, decision in list(sell_decisions.items()):
-                if ticker not in positions:
-                    continue
+            for ticker, decision in sell_decisions.items():
+                if ticker in positions and ticker not in deferred_sell_decisions:
+                    deferred_sell_decisions[ticker] = {
+                        "decision": decision,
+                        "signal_date": signal_date,
+                    }
 
-                df = data[ticker]
+        # A missing quote cannot be treated as a fill. Keep the sell pending
+        # and execute it at the first later session with a valid opening price.
+        for ticker, pending_sell in list(deferred_sell_decisions.items()):
+            if ticker not in positions:
+                del deferred_sell_decisions[ticker]
+                continue
 
-                if date not in df.index:
-                    continue
+            open_price = price_on_date(data, ticker, date, "Open")
+            if open_price is None:
+                continue
 
-                open_price = df.loc[date, "Open"]
-                sell_price = open_price * (1 - config.SLIPPAGE)
-                proceeds = positions[ticker]["shares"] * sell_price
-                cash += proceeds
+            decision = pending_sell["decision"]
+            sell_price = open_price * (1 - config.SLIPPAGE)
+            proceeds = positions[ticker]["shares"] * sell_price
+            cash += proceeds
 
-                trade = {
-                    "Date": date,
-                    "Ticker": ticker,
-                    "Action": "SELL",
-                    "Price": sell_price,
-                    "Shares": positions[ticker]["shares"],
-                    "Reason": decision["Reason"],
-                    "SignalDate": signal_date,
-                    "RawExitReason": decision.get("RawExitReason", decision["Reason"]),
-                    "HoldingDays": decision.get("HoldingDays"),
-                    "FailedFilterDays": decision.get("FailedFilterDays"),
-                }
-                for column in EXIT_DEBUG_COLUMNS:
-                    trade[column] = decision.get(column)
+            trade = {
+                "Date": date,
+                "Ticker": ticker,
+                "Action": "SELL",
+                "Price": sell_price,
+                "Shares": positions[ticker]["shares"],
+                "Reason": decision["Reason"],
+                "SignalDate": pending_sell["signal_date"],
+                "RawExitReason": decision.get("RawExitReason", decision["Reason"]),
+                "HoldingDays": decision.get("HoldingDays"),
+                "FailedFilterDays": decision.get("FailedFilterDays"),
+            }
+            for column in EXIT_DEBUG_COLUMNS:
+                trade[column] = decision.get(column)
 
-                trades.append(trade)
+            trades.append(trade)
+            del positions[ticker]
+            del deferred_sell_decisions[ticker]
+            mark_ticker_cooldown(
+                config,
+                cooldown_until_index,
+                ticker,
+                i,
+            )
 
-                del positions[ticker]
-                mark_ticker_cooldown(
-                    config,
-                    cooldown_until_index,
-                    ticker,
-                    i,
-                )
-
-            if exposure > 0:
+        if pending_rebalance is not None:
+            if exposure is not None and exposure > 0:
                 current_value = cash
                 for ticker, pos in positions.items():
-                    if date in data[ticker].index:
-                        current_value += pos["shares"] * data[ticker].loc[date, "Open"]
+                    current_value += position_value_at_open(
+                        data,
+                        ticker,
+                        pos,
+                        date,
+                    )
 
                 target_total_equity = current_value * exposure
                 target_position_value = min(
@@ -122,13 +274,16 @@ def backtest(config, data, tickers, start_date, end_date):
                     ):
                         continue
 
-                    if date not in data[ticker].index:
+                    open_price = price_on_date(data, ticker, date, "Open")
+                    if open_price is None:
                         continue
 
-                    df = data[ticker]
-                    open_price = df.loc[date, "Open"]
-                    atr_date = signal_date if signal_date in df.index else date
-                    entry_atr = df.loc[atr_date, "ATR14"]
+                    signal_row = row_on_date(data, ticker, signal_date)
+                    entry_atr = (
+                        signal_row.get("ATR14", np.nan)
+                        if signal_row is not None
+                        else np.nan
+                    )
                     buy_price = open_price * (1 + config.SLIPPAGE)
                     shares = calculate_buy_shares(
                         config,
@@ -151,6 +306,9 @@ def backtest(config, data, tickers, start_date, end_date):
                         "entry_date": date,
                         "entry_index": i,
                         "failed_filter_days": 0,
+                        "last_mark_price": buy_price,
+                        "last_mark_date": date,
+                        "stale_price_sessions": 0,
                     }
 
                     trades.append({
@@ -174,17 +332,36 @@ def backtest(config, data, tickers, start_date, end_date):
                 "PortfolioValue": cash,
                 "Cash": cash,
                 "NumPositions": len(positions),
+                "NumStalePositions": 0,
+                "StalePositions": "",
             })
             continue
 
         for ticker, pos in list(positions.items()):
-            df = data[ticker]
-
-            if date not in df.index:
+            row = row_on_date(data, ticker, date)
+            if (
+                row is None
+                or not valid_price(row.get("Open", np.nan))
+                or not valid_price(row.get("Low", np.nan))
+            ):
                 continue
 
-            row = df.loc[date]
-            stop_order = get_triggered_stop_order(config, pos, row)
+            # The session-t low can only be tested against a stop whose ATR
+            # was known before session t opened.
+            prior_atr = row.get("ATR14_Prior", np.nan)
+            if not valid_price(prior_atr):
+                prior_atr = last_valid_value_before(
+                    data,
+                    ticker,
+                    date,
+                    "ATR14",
+                )
+            stop_order = get_triggered_stop_order(
+                config,
+                pos,
+                row,
+                prior_atr=prior_atr,
+            )
 
             if stop_order is not None:
                 reason, sell_price, stop_price = stop_order
@@ -218,6 +395,7 @@ def backtest(config, data, tickers, start_date, end_date):
                 trades.append(trade)
 
                 del positions[ticker]
+                deferred_sell_decisions.pop(ticker, None)
                 mark_ticker_cooldown(
                     config,
                     cooldown_until_index,
@@ -227,12 +405,10 @@ def backtest(config, data, tickers, start_date, end_date):
 
         # Today's close only updates future trailing-stop levels.
         for ticker, pos in list(positions.items()):
-            df = data[ticker]
-
-            if date not in df.index:
+            close = price_on_date(data, ticker, date, "Close")
+            if close is None:
                 continue
 
-            close = df.loc[date, "Close"]
             positions[ticker]["highest_close"] = max(
                 positions[ticker]["highest_close"],
                 close,
@@ -245,9 +421,6 @@ def backtest(config, data, tickers, start_date, end_date):
             if exposure <= 0:
                 sell_decisions = {}
                 for ticker, pos in positions.items():
-                    if date not in data[ticker].index:
-                        continue
-
                     exit_debug = build_exit_debug(
                         config,
                         data,
@@ -277,6 +450,13 @@ def backtest(config, data, tickers, start_date, end_date):
 
                 sell_decisions = {}
                 for ticker, pos in list(positions.items()):
+                    # A missing vendor row is not a failed strategy filter.
+                    # Carry the mark and wait for valid data instead of
+                    # incrementing confirmation counters or fabricating an
+                    # exit signal.
+                    if price_on_date(data, ticker, date, "Close") is None:
+                        continue
+
                     decision = evaluate_rebalance_exit(
                         config,
                         data,
@@ -300,15 +480,26 @@ def backtest(config, data, tickers, start_date, end_date):
             }
 
         daily_value = cash
+        stale_tickers = []
         for ticker, pos in positions.items():
-            if date in data[ticker].index:
-                daily_value += pos["shares"] * data[ticker].loc[date, "Close"]
+            mark_price, is_stale = update_position_mark(
+                config,
+                data,
+                ticker,
+                pos,
+                date,
+            )
+            daily_value += pos["shares"] * mark_price
+            if is_stale:
+                stale_tickers.append(ticker)
 
         portfolio_values.append({
             "Date": date,
             "PortfolioValue": daily_value,
             "Cash": cash,
             "NumPositions": len(positions),
+            "NumStalePositions": len(stale_tickers),
+            "StalePositions": ";".join(sorted(stale_tickers)),
         })
 
     equity_curve = pd.DataFrame(portfolio_values).set_index("Date")
